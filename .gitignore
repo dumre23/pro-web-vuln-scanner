@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.db
+
+# Virtual environment
+venv/
+.env/
+*.env
+
+myenv/
+.myenv/
+*.myenv
+
+# Reports & outputs
+reports/
+*.json
+*.csv
+*.pdf
+*.html
+
+# IDE/Editor
+.vscode/
+.idea/
