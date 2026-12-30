@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pro-web-vuln-scanner"
+version = "1.0.0"
+description = "Policy-enforced authorized web security auditor and bug bounty research copilot."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=4.9.0",
+    "Jinja2>=3.1.0",
+    "reportlab>=4.0.0",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.40.0"]
+dev = ["pytest>=7.4.0"]
+
+[project.scripts]
+webvuln-scan = "scanner:main"
+webvuln-discover = "endpoint_discovery:main"
+webvuln-access = "access_control:main"
+webvuln-diff = "diff_reports:main"
+webvuln-policy = "policy:_cli_validate"
+webvuln-spa = "spa_browser:main"
+
+[tool.setuptools]
+py-modules = [
+    "policy",
+    "crawler",
+    "form_extractor",
+    "vuln_plugins",
+    "reporter",
+    "scanner",
+    "scanner_engine",
+    "access_control",
+    "endpoint_discovery",
+    "diff_reports",
+    "spa_browser",
+    "spa_scanner",
+]

@@ -23,10 +23,12 @@ Policy-enforced, passive/safe-canary web security auditing and triage-ready repo
 
 ## Quick Start
 
-1. Activate your virtual environment and install dependencies:
+1. Activate your virtual environment and install dependencies (or install editable console scripts `webvuln-scan`, `webvuln-discover`, `webvuln-access`, `webvuln-diff`, `webvuln-policy`, `webvuln-spa`):
    ```powershell
    .\myenv\Scripts\Activate.ps1
    pip install -r requirements.txt
+   # Optional editable install for CLI shortcuts:
+   # pip install -e .
    ```
 2. Copy and edit [examples/program_policy.example.json](examples/program_policy.example.json) with the exact rules from your authorized HackerOne/Bugcrowd program.
 3. Supply optional test-account auth via environment variables (`BOUNTY_AUTH_HEADER`, `BOUNTY_COOKIE`) instead of hardcoding secrets.
