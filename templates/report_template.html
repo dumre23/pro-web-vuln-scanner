@@ -1,0 +1,84 @@
+<!-- templates/report_template.html -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Authorized Web Security Audit Report</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 2em; background: #f7f9fc; color: #1b2638; }
+        h1 { color: #0f2a4a; margin-bottom: 0.25em; }
+        .meta { color: #4a5a70; margin-bottom: 1.25em; }
+        .summary { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 1.5em; }
+        .card { background: #fff; border: 1px solid #d7e0eb; border-radius: 6px; padding: 10px 16px; min-width: 90px; }
+        .card strong { display: block; font-size: 1.3em; }
+        table { width: 100%; border-collapse: collapse; background: #fff; }
+        th, td { padding: 10px; border: 1px solid #d7e0eb; text-align: left; vertical-align: top; word-break: break-word; font-size: 0.92em; }
+        th { background: #0f2a4a; color: #fff; }
+        tr:nth-child(even) { background-color: #f3f6fa; }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-weight: bold; font-size: 0.8em; color: #fff; }
+        .Critical { background: #9b1c1c; }
+        .High { background: #c2410c; }
+        .Medium { background: #b45309; }
+        .Low { background: #1d4ed8; }
+        .Info { background: #475569; }
+    </style>
+</head>
+<body>
+    <h1>Authorized Web Security Audit Report</h1>
+    <div class="meta">
+        <p><strong>Target:</strong> {{ target }}</p>
+        <p><strong>Timestamp (UTC):</strong> {{ timestamp }}</p>
+        {% if policy and policy.program_name %}
+        <p><strong>Program:</strong> {{ policy.program_name }} ({{ policy.platform }} / {{ policy.environment }}) | <strong>Mode:</strong> {{ policy.scan_mode }} | <strong>Rate Limit:</strong> {{ policy.rate_limit_rps }} req/s</p>
+        {% endif %}
+    </div>
+
+    {% if counts %}
+    <div class="summary">
+        <div class="card">Critical<strong>{{ counts.Critical }}</strong></div>
+        <div class="card">High<strong>{{ counts.High }}</strong></div>
+        <div class="card">Medium<strong>{{ counts.Medium }}</strong></div>
+        <div class="card">Low<strong>{{ counts.Low }}</strong></div>
+        <div class="card">Info<strong>{{ counts.Info }}</strong></div>
+    </div>
+    {% endif %}
+
+    {% if vulnerabilities %}
+    <table>
+        <thead>
+            <tr>
+                <th>Severity</th>
+                <th>Type</th>
+                <th>CWE</th>
+                <th>URL</th>
+                <th>Method</th>
+                <th>Parameter(s)</th>
+                <th>Evidence (Sanitized)</th>
+                <th>Remediation</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for vuln in vulnerabilities %}
+            <tr>
+                <td><span class="badge {{ vuln.severity }}">{{ vuln.severity }}</span></td>
+                <td>{{ vuln.type }}</td>
+                <td>{{ vuln.cwe }}</td>
+                <td>{{ vuln.url }}</td>
+                <td>{{ vuln.method }}</td>
+                <td>{{ ', '.join(vuln.parameter) }}</td>
+                <td>
+                    {{ vuln.evidence }}
+                    {% if vuln.http_evidence %}
+                    <pre style="white-space: pre-wrap; font-size: 0.8em; background: #eef2f6; padding: 6px; border-radius: 4px; margin-top: 6px;">{{ vuln.http_evidence }}</pre>
+                    {% endif %}
+                </td>
+                <td>{{ vuln.remediation }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p><strong>No findings recorded.</strong></p>
+    {% endif %}
+</body>
+</html>

@@ -9,7 +9,6 @@ __pycache__/
 venv/
 .env/
 *.env
-
 myenv/
 .myenv/
 *.myenv
@@ -20,6 +19,14 @@ reports/
 *.csv
 *.pdf
 *.html
+*.sarif
+*.jsonl
+
+# Keep repo templates & example configs tracked
+!templates/
+!templates/*.html
+!examples/
+!examples/*.json
 
 # IDE/Editor
 .vscode/

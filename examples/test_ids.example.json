@@ -1,0 +1,10 @@
+{
+  "id": {
+    "owner": "replace-with-owner-test-id",
+    "viewer": "replace-with-viewer-test-id"
+  },
+  "user_id": {
+    "owner": "replace-with-owner-test-user-id",
+    "viewer": "replace-with-viewer-test-user-id"
+  }
+}

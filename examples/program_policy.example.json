@@ -1,0 +1,53 @@
+{
+  "program_name": "Example Corp Bug Bounty",
+  "platform": "hackerone",
+  "environment": "staging",
+  "researcher_handle": "your-handle",
+  "in_scope_hosts": [
+    "staging.example.com",
+    "*.staging.example.com"
+  ],
+  "out_of_scope_hosts": [
+    "status.staging.example.com"
+  ],
+  "out_of_scope_paths": [
+    "^/logout",
+    "^/billing",
+    "^/account/delete"
+  ],
+  "allowed_schemes": ["https"],
+  "allowed_methods": ["GET", "HEAD", "OPTIONS"],
+  "rate_limit_rps": 2.0,
+  "max_depth": 2,
+  "max_pages": 50,
+  "max_threads": 4,
+  "request_timeout": 10.0,
+  "verify_tls": true,
+  "respect_robots": true,
+  "user_agent": "AuthorizedBugBountyAuditor/1.0 (your-handle)",
+  "required_headers": {
+    "X-Bug-Bounty": "hackerone-your-handle"
+  },
+  "auth_header_env": "BOUNTY_AUTH_HEADER",
+  "cookie_env": "BOUNTY_COOKIE",
+  "auth_profiles": {
+    "owner": {
+      "description": "Authorized high-privilege/owner test account",
+      "auth_header_env": "BOUNTY_OWNER_AUTH",
+      "cookie_env": "BOUNTY_OWNER_COOKIE",
+      "unauthenticated": false
+    },
+    "viewer": {
+      "description": "Authorized low-privilege/viewer test account",
+      "auth_header_env": "BOUNTY_VIEWER_AUTH",
+      "cookie_env": "BOUNTY_VIEWER_COOKIE",
+      "unauthenticated": false
+    },
+    "anon": {
+      "description": "Unauthenticated baseline",
+      "unauthenticated": true
+    }
+  },
+  "scan_mode": "passive",
+  "disabled_checks": []
+}

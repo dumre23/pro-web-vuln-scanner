@@ -1,75 +1,89 @@
 # form_extractor.py
+"""HTML form extraction helpers supporting single-pass parsing."""
+
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Optional
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
-from typing import List, Dict, Optional
 
-
-def get_forms(url: str, session: Optional[requests.Session] = None) -> List[BeautifulSoup]:
-    """Fetch and return all forms found on a page."""
-    try:
-        if session:
-            response = session.get(url, timeout=5)
-        else:
-            response = requests.get(url, timeout=5, headers={"User-Agent": "Mozilla/5.0"})
-        response.raise_for_status()
-        soup = BeautifulSoup(response.text, "lxml")
-        return soup.find_all("form")
-    except requests.RequestException as e:
-        print(f"[-] Error fetching forms from {url}: {e}")
-        return []
+CSRF_NAME_PATTERN = re.compile(
+    r"(csrf|xsrf|authenticity_token|__requestverificationtoken|_token|anti[_-]?forgery)",
+    re.IGNORECASE,
+)
 
 
 def parse_form(form: BeautifulSoup, base_url: str) -> Dict:
-    """Extracts useful details from a form for testing."""
-    form_details = {}
-
+    """Extract structured details from a single BeautifulSoup <form> tag."""
     action = form.attrs.get("action", "")
-    method = form.attrs.get("method", "get").lower()
-    form_details["action"] = urljoin(base_url, action)
-    form_details["method"] = method
+    method = str(form.attrs.get("method", "get")).lower()
+    enctype = str(form.attrs.get("enctype", "application/x-www-form-urlencoded")).lower()
 
-    inputs = []
-    for input_tag in form.find_all(["input", "textarea", "select"]):
-        input_type = input_tag.attrs.get("type", "text")
-        input_name = input_tag.attrs.get("name")
-        input_value = input_tag.attrs.get("value", "")
-        if input_name:
-            inputs.append({
+    inputs: List[Dict[str, str]] = []
+    has_csrf_field = False
+
+    for tag in form.find_all(["input", "textarea", "select"]):
+        input_name = tag.attrs.get("name")
+        if not input_name:
+            continue
+        input_type = str(tag.attrs.get("type", tag.name)).lower()
+        input_value = tag.attrs.get("value", "")
+        if isinstance(input_value, list):
+            input_value = " ".join(input_value)
+
+        if tag.name == "select" and not input_value:
+            selected = tag.find("option", selected=True) or tag.find("option")
+            if selected:
+                input_value = str(selected.attrs.get("value", selected.get_text(strip=True)))
+
+        if CSRF_NAME_PATTERN.search(input_name):
+            has_csrf_field = True
+
+        inputs.append(
+            {
                 "type": input_type,
                 "name": input_name,
-                "value": input_value
-            })
+                "value": str(input_value),
+            }
+        )
 
-    form_details["inputs"] = inputs
-    return form_details
+    return {
+        "id": str(form.attrs.get("id", "")),
+        "action": urljoin(base_url, action),
+        "method": method,
+        "enctype": enctype,
+        "inputs": inputs,
+        "has_csrf_field": has_csrf_field,
+    }
+
+
+def parse_forms_from_html(html: str, base_url: str) -> List[Dict]:
+    """Parse all forms from an already-fetched HTML document (zero extra requests)."""
+    if not html:
+        return []
+    soup = BeautifulSoup(html, "lxml")
+    return [parse_form(form, base_url) for form in soup.find_all("form")]
+
+
+def get_forms(url: str, session: Optional[requests.Session] = None) -> List[BeautifulSoup]:
+    """Fetch a URL and return raw <form> tags (legacy standalone helper)."""
+    try:
+        client = session or requests
+        response = client.get(url, timeout=5, headers={"User-Agent": "AuthorizedBugBountyAuditor/1.0"})
+        response.raise_for_status()
+        if "text/html" not in response.headers.get("Content-Type", "").lower():
+            return []
+        soup = BeautifulSoup(response.text, "lxml")
+        return soup.find_all("form")
+    except requests.RequestException as exc:
+        print(f"[-] Error fetching forms from {url}: {exc}")
+        return []
 
 
 def extract_forms_from_url(url: str, session: Optional[requests.Session] = None) -> List[Dict]:
-    """Crawl a page and return all parsed forms."""
-    print(f"[★] Extracting forms from: {url}")
+    """Fetch and parse all forms on a URL (legacy standalone helper)."""
     forms = get_forms(url, session=session)
-    parsed_forms = []
-
-    for form in forms:
-        parsed = parse_form(form, url)
-        parsed_forms.append(parsed)
-
-    return parsed_forms
-
-
-# Optional standalone usage
-if __name__ == "__main__":
-    test_url = input("Enter a URL to extract forms from: ").strip()
-    if not test_url.startswith("http"):
-        test_url = "http://" + test_url
-
-    forms = extract_forms_from_url(test_url)
-    for idx, form in enumerate(forms):
-        print(f"\nForm #{idx + 1}")
-        print(f"  Action: {form['action']}")
-        print(f"  Method: {form['method'].upper()}")
-        print(f"  Inputs:")
-        for input_field in form["inputs"]:
-            print(f"    - Name: {input_field['name']}, Type: {input_field['type']}, Default: '{input_field['value']}'")
+    return [parse_form(form, url) for form in forms]

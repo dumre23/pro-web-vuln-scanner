@@ -1,148 +1,240 @@
 # crawler.py
+"""Iterative, policy-enforced BFS crawler with single-pass page snapshotting."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Set, Tuple
+from urllib.parse import parse_qsl, urldefrag, urlencode, urljoin, urlparse, urlunparse
+from urllib.robotparser import RobotFileParser
 
 import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin, urlparse, urldefrag
-import random
-import time
 
-USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 13_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Safari/605.1.15",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1",
-]
+from form_extractor import parse_form
+from policy import AuditLogger, ProgramPolicy, RateLimiter, ScopeViolationError, safe_request
 
-ACCEPT_LANGUAGES = [
-    "en-US,en;q=0.9",
-    "en-GB,en;q=0.8",
-    "en;q=0.7",
-    "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-    "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
-]
+STATIC_EXTENSIONS = (
+    ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp",
+    ".css", ".js", ".mjs", ".ico", ".pdf", ".zip", ".gz", ".tar",
+    ".woff", ".woff2", ".ttf", ".eot", ".otf",
+    ".mp4", ".webm", ".avi", ".mp3", ".wav",
+)
 
-REFERERS = [
-    "https://www.google.com/",
-    "https://www.bing.com/",
-    "https://duckduckgo.com/",
-    "https://search.yahoo.com/",
-    "",
-]
+
+@dataclass
+class PageSnapshot:
+    """Single-pass snapshot captured during crawling (avoids double-fetching)."""
+
+    url: str
+    status_code: int
+    headers: Dict[str, str]
+    content_type: str
+    body: str
+    requested_url: str = ""
+    forms: List[Dict] = field(default_factory=list)
+    script_urls: List[str] = field(default_factory=list)
+    inline_scripts: List[str] = field(default_factory=list)
+    set_cookies: List[str] = field(default_factory=list)
+
+
+def normalize_url(url: str) -> str:
+    """Canonicalize URL (scheme/host case, default ports, fragment, query ordering)."""
+    url_no_frag = urldefrag(url.strip())[0]
+    parsed = urlparse(url_no_frag)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+
+    netloc = f"{host}:{port}" if port else host
+    path = parsed.path or "/"
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+
+    query = ""
+    if parsed.query:
+        query_items = sorted(parse_qsl(parsed.query, keep_blank_values=True))
+        query = urlencode(query_items, doseq=True)
+
+    return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def _extract_set_cookies(response: requests.Response) -> List[str]:
+    """Extract all Set-Cookie header lines without collapsing duplicates."""
+    raw = getattr(response, "raw", None)
+    headers = getattr(raw, "headers", None)
+    if headers is not None:
+        if hasattr(headers, "getlist"):
+            values = headers.getlist("Set-Cookie")
+            if values:
+                return list(values)
+        if hasattr(headers, "get_all"):
+            values = headers.get_all("Set-Cookie")
+            if values:
+                return list(values)
+    header = response.headers.get("Set-Cookie")
+    return [header] if header else []
 
 
 class WebCrawler:
+    """Policy-compliant iterative BFS web crawler."""
+
     def __init__(
         self,
-        base_url,
-        max_depth=3,
-        cookie=None,
-        auth=None,
-        user_agent=None,
-        proxies=None,
-        session=None,
-        min_delay=1,
-        max_delay=3,
-        max_retries=3,
+        base_url: str,
+        max_depth: int = 2,
+        *,
+        policy: Optional[ProgramPolicy] = None,
+        rate_limiter: Optional[RateLimiter] = None,
+        session: Optional[requests.Session] = None,
+        audit_logger: Optional[AuditLogger] = None,
+        max_pages: Optional[int] = None,
+        max_retries: int = 2,
     ):
-        self.base_url = self.normalize_url(base_url)
-        self.base_domain = urlparse(self.base_url).netloc
+        self.policy = policy or ProgramPolicy.default_for_target(
+            base_url, max_depth=max_depth, max_pages=max_pages or 50
+        )
+        self.base_url = normalize_url(base_url)
         self.max_depth = max_depth
-        self.visited = set()
-        self.discovered_urls = []
-
-        self.min_delay = min_delay
-        self.max_delay = max_delay
+        self.max_pages = max_pages if max_pages is not None else self.policy.max_pages
         self.max_retries = max_retries
-
+        self.rate_limiter = rate_limiter or RateLimiter(self.policy.rate_limit_rps)
+        self.audit_logger = audit_logger
         self.session = session or requests.Session()
-        if cookie:
-            self.session.headers.update({"Cookie": cookie})
-        self.session.headers.update({"User-Agent": user_agent or random.choice(USER_AGENTS)})
-        if auth:
-            self.session.auth = auth
-        if proxies:
-            self.session.proxies.update(proxies)
 
-    def normalize_url(self, url):
-        return urldefrag(url)[0].rstrip("/")
+        self.visited: Set[str] = set()
+        self.discovered_urls: List[str] = []
+        self.pages: List[PageSnapshot] = []
+        self.blocked_events: List[str] = []
+        self._robots: Optional[RobotFileParser] = None
 
-    def is_internal(self, url):
+    def normalize_url(self, url: str) -> str:
+        return normalize_url(url)
+
+    def is_valid_crawl_target(self, url: str) -> bool:
         parsed = urlparse(url)
-        return parsed.netloc == "" or parsed.netloc == self.base_domain
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        path_lower = (parsed.path or "/").lower()
+        if path_lower.endswith(STATIC_EXTENSIONS):
+            return False
+        allowed, _reason = self.policy.is_url_in_scope(url)
+        return allowed
 
-    def is_valid(self, url):
-        invalid_extensions = ('.jpg', '.jpeg', '.png', '.gif', '.svg',
-                              '.css', '.js', '.ico', '.pdf', '.zip', '.exe',
-                              '.woff', '.ttf', '.eot', '.otf', '.mp4', '.webm', '.avi')
-        return not url.lower().endswith(invalid_extensions)
+    def _load_robots(self) -> None:
+        if not self.policy.respect_robots:
+            return
+        parsed = urlparse(self.base_url)
+        robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
+        allowed, _ = self.policy.is_url_in_scope(robots_url)
+        if not allowed:
+            return
+        try:
+            resp = safe_request(
+                self.session,
+                "GET",
+                robots_url,
+                self.policy,
+                self.rate_limiter,
+                audit_logger=self.audit_logger,
+                follow_redirects=False,
+            )
+            if resp.status_code == 200 and "text/plain" in resp.headers.get("Content-Type", "").lower():
+                parser = RobotFileParser()
+                parser.parse(resp.text.splitlines())
+                self._robots = parser
+        except (requests.RequestException, ScopeViolationError):
+            self._robots = None
 
-    def _set_random_headers(self):
-        self.session.headers.update({
-            "User-Agent": random.choice(USER_AGENTS),
-            "Accept-Language": random.choice(ACCEPT_LANGUAGES),
-            "Referer": random.choice(REFERERS),
-        })
+    def _allowed_by_robots(self, url: str) -> bool:
+        if self._robots is None:
+            return True
+        return self._robots.can_fetch(self.policy.user_agent, url)
 
-    def _request_with_retries(self, url):
-        retries = 0
-        while retries < self.max_retries:
+    def _fetch_page(self, url: str) -> Optional[requests.Response]:
+        for attempt in range(self.max_retries + 1):
             try:
-                self._set_random_headers()
-                response = self.session.get(url, timeout=10)
-                content_type = response.headers.get("Content-Type", "")
-                if "text/html" not in content_type:
-                    print(f"    [-] Skipped (non-HTML): {url}")
+                return safe_request(
+                    self.session,
+                    "GET",
+                    url,
+                    self.policy,
+                    self.rate_limiter,
+                    audit_logger=self.audit_logger,
+                    follow_redirects=True,
+                )
+            except ScopeViolationError as exc:
+                self.blocked_events.append(str(exc))
+                return None
+            except requests.RequestException:
+                if attempt >= self.max_retries:
                     return None
-                return response
-            except requests.RequestException as e:
-                print(f"    [-] Request failed (attempt {retries+1}): {e}")
-                retries += 1
-                time.sleep(2 ** retries)
         return None
 
-    def crawl(self):
-        print(f"[★] Starting crawl at: {self.base_url}\n")
-        self._crawl_recursive(self.base_url, depth=0)
-        print(f"\n[✓] Crawling complete. Total unique internal links found: {len(self.discovered_urls)}")
+    def crawl(self) -> List[str]:
+        """Crawl in-scope HTML pages using iterative BFS and populate self.pages."""
+        self._load_robots()
+        queue: deque[Tuple[str, int]] = deque([(self.base_url, 0)])
+
+        while queue and len(self.pages) < self.max_pages:
+            raw_url, depth = queue.popleft()
+            url = normalize_url(raw_url)
+            if depth > self.max_depth or url in self.visited:
+                continue
+
+            allowed, reason = self.policy.is_url_in_scope(url)
+            if not allowed:
+                self.blocked_events.append(f"Skipped {url}: {reason}")
+                continue
+            if not self._allowed_by_robots(url):
+                self.blocked_events.append(f"Skipped by robots.txt: {url}")
+                continue
+
+            self.visited.add(url)
+            response = self._fetch_page(url)
+            if response is None:
+                continue
+
+            final_url = normalize_url(getattr(response, "url", url) or url)
+            content_type = response.headers.get("Content-Type", "")
+            headers_dict = dict(response.headers)
+            set_cookies = _extract_set_cookies(response)
+
+            snapshot = PageSnapshot(
+                url=final_url,
+                status_code=response.status_code,
+                headers=headers_dict,
+                content_type=content_type,
+                body=response.text if "text/html" in content_type.lower() else "",
+                requested_url=url,
+                set_cookies=set_cookies,
+            )
+
+            if "text/html" in content_type.lower() and snapshot.body:
+                soup = BeautifulSoup(snapshot.body, "lxml")
+                snapshot.forms = [parse_form(form, final_url) for form in soup.find_all("form")]
+
+                for script in soup.find_all("script"):
+                    src = script.attrs.get("src")
+                    if src:
+                        script_url = normalize_url(urljoin(final_url, src))
+                        script_allowed, _ = self.policy.is_url_in_scope(script_url)
+                        if script_allowed and script_url not in snapshot.script_urls:
+                            snapshot.script_urls.append(script_url)
+                    elif script.string and script.string.strip():
+                        snapshot.inline_scripts.append(script.string)
+
+                if depth < self.max_depth:
+                    for tag in soup.find_all("a", href=True):
+                        candidate = normalize_url(urljoin(final_url, tag["href"]))
+                        if candidate not in self.visited and self.is_valid_crawl_target(candidate):
+                            queue.append((candidate, depth + 1))
+
+            self.pages.append(snapshot)
+            self.discovered_urls.append(final_url)
+
         return self.discovered_urls
-
-    def _crawl_recursive(self, url, depth):
-        if depth > self.max_depth:
-            return
-
-        url = self.normalize_url(url)
-        if url in self.visited:
-            return
-
-        self.visited.add(url)
-        print(f"[+] Depth {depth} → {url}")
-
-        response = self._request_with_retries(url)
-        if not response:
-            return
-
-        self.discovered_urls.append(url)
-        soup = BeautifulSoup(response.text, "lxml")
-        links = soup.find_all("a", href=True)
-
-        time.sleep(random.uniform(self.min_delay, self.max_delay))
-
-        for tag in links:
-            href = tag['href']
-            next_url = urljoin(url, href)
-            next_url = self.normalize_url(next_url)
-            if self.is_internal(next_url) and self.is_valid(next_url):
-                self._crawl_recursive(next_url, depth + 1)
-
-
-if __name__ == "__main__":
-    target = input("Enter URL to crawl: ").strip()
-    if not target.startswith("http"):
-        target = "http://" + target
-
-    crawler = WebCrawler(target, max_depth=3)
-    urls = crawler.crawl()
-
-    with open("discovered_links.txt", "w") as f:
-        for u in urls:
-            f.write(u + "\n")
